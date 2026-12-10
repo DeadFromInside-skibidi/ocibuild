@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a container.toml build, layer assembly, verification, or Registry v2 bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: Host OS & Python version
+      description: Output of `python --version` and `ocibuild --version`
+      placeholder: "Windows 11, Python 3.12, ocibuild 0.1.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: manifest
+    attributes:
+      label: Manifest (`container.toml`) or Registry Ref
+      description: Paste your manifest or registry endpoint (remove any tokens/credentials!)
+      render: toml
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Command Output / Traceback
+      render: text
+    validations:
+      required: true

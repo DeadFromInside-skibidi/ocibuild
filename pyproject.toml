@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ocibuild"
+version = "0.1.0"
+description = "Daemonless, rootless pure-Python OCI container image builder, verifier, Docker archive exporter, and registry v2 client"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "DeadFromInside"}]
+keywords = ["oci", "docker", "container", "registry", "windows", "rootless", "daemonless", "image-builder"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = [
+    "tomli>=2.0.0;python_version<'3.11'",
+]
+
+[project.scripts]
+ocibuild = "ocibuild.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["ocibuild*"]
