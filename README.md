@@ -12,7 +12,7 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Pure%20Stdlib-2ea44f)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[Plain-English Guide](#-plain-english-guide) · [Why OCIBuild?](#-why-ocibuild) · [Architecture](#-architecture-explained) · [Core Logic](#-core-logic-explained) · [How to Use](#-how-to-use) · [container.toml Spec](#-containertoml-reference) · [CI Recipe](#-github-actions-ci-recipe) · [FAQ](#-troubleshooting--faq)
+[Plain-English Guide](#-plain-english-guide) · [Why OCIBuild?](#-why-ocibuild) · [Architecture](#-architecture-explained) · [Core Logic](#-core-logic-explained) · [How to Use](#-how-to-use) · [Desktop GUI](#-desktop-gui) · [container.toml Spec](#-cli--containertoml-reference) · [CI Recipe](#-github-actions-ci-recipe)
 
 </div>
 
@@ -20,9 +20,9 @@
 
 ## 🌍 Plain-English Guide
 
-Suppose you compiled a lightweight Go, Rust, Zig, or C Linux server binary (or static web bundle) on Windows, and now you want to package it into a Linux container (`FROM scratch` or on top of `alpine:latest`) and push it to GitHub Container Registry (GHCR) or Docker Hub. Normally, people tell you to install **Docker Desktop + WSL2** (gigabytes of VM overhead) — because raw Windows filesystems strip Linux `chmod +x` executable bits and save scripts with Windows CRLF (`\r\n`) endings that make Linux containers fail on launch.
+Suppose you compiled a lightweight Go, Rust, Zig, or C Linux server binary (or static web bundle) on Windows, and now you want to package it into a Linux container (`FROM scratch` or on top of `alpine:latest`) and push it to GitHub Container Registry (GHCR) or Docker Hub. Normally, people tell you to install **Docker Desktop + WSL2** (gigabytes of VM overhead) — because raw Windows filesystems strip Linux `chmod +x` executable bits and save scripts with Windows CRLF (`\r\n`) or UTF-8 BOMs that make Linux containers fail on launch.
 
-**OCIBuild** skips Docker completely. It packs your files directly into Linux-clean PAX tarballs in RAM (fixing `\r\n` → `\n` and setting exact `uid:gid:mode` bits), wraps them in an official OCI Image Layout v1.0 (`blobs/sha256/*`, `index.json`, config JSON), optionally exports a `docker load` `.tar`, and talks directly to registries over HTTPS.
+**OCIBuild** skips Docker completely. It packs your files directly into Linux-clean PAX tarballs in RAM (stripping UTF-8 BOMs on `#!` scripts, fixing `\r\n` → `\n`, skipping `.git`/`__pycache__`, and setting exact `uid:gid:mode` bits), wraps them in an official OCI Image Layout v1.0 (`blobs/sha256/*`, `index.json`, multi-arch indexes, config JSON), optionally exports a `docker load` `.tar`, and talks directly to registries over HTTPS.
 
 ---
 
@@ -31,8 +31,8 @@ Suppose you compiled a lightweight Go, Rust, Zig, or C Linux server binary (or s
 | Traditional Docker on Windows | OCIBuild |
 |---|---|
 | Requires Docker Desktop / WSL2 virtual machine & daemon | Zero daemon, zero VM, zero root (`urllib` + `tarfile` + `gzip`) |
-| Windows NTFS breaks `chmod +x` & adds `\r\n` CRLF in scripts | Auto-converts `\r\n` → `\n` on text/`#!` scripts and assigns `0755` on executables/ELF binaries |
-| Variable mtimes / non-canonical JSON hurt reproducibility | Deterministic `source_date_epoch`, sorted tar paths & canonical JSON |
+| Windows NTFS breaks `chmod +x`, adds `\r\n` CRLF & UTF-8 BOMs in scripts | Strips BOM + `\r\n` → `\n` on `#!`/text scripts, assigns `0755` on executables/ELF binaries & preserves symlinks |
+| Variable mtimes / non-canonical JSON hurt reproducibility | Deterministic `source_date_epoch`, sorted tar paths, canonical JSON & `--dry-run` planning |
 | Heavy binary footprint | Pure Python 3.10+ stdlib (`tomli` on `<3.11`; optional `zstandard` for zstd) |
 
 ---
@@ -44,29 +44,30 @@ flowchart LR
     T["container.toml"] --> B{"base != scratch?"}
     B -->|Yes| PULL["ocibuild.registry<br/>Pull Base + Multi-Arch Select"]
     B -->|No| TAR
-    PULL --> TAR["ocibuild.tarlayer<br/>Sorted PAX Tar, CRLF→LF,<br/>uid:gid:mode, .wh.* Whiteouts"]
+    PULL --> TAR["ocibuild.tarlayer<br/>Sorted PAX Tar, BOM+CRLF Fix,<br/>Excludes, Symlinks &amp; Whiteouts"]
     TAR --> LAY["ocibuild.image<br/>blobs/sha256/* + index.json"]
-    LAY -->|ocibuild verify| V["ocibuild.inspect<br/>SHA-256 + diff_ids Check"]
+    LAY -->|ocibuild verify / inspect| V["ocibuild.inspect<br/>Read-Only SHA-256 + Tar + diff_ids"]
     LAY -->|export-docker| D["docker load -i image.tar"]
     LAY -->|push| REG["OCI Distribution v2<br/>HEAD + POST/PUT + Bearer Auth"]
 ```
 
 | Module | Responsibility |
 |---|---|
-| `ocibuild/tarlayer.py` | Deterministic PAX tar + gzip/zstd/raw serializer, Windows CRLF → LF normalization, `#!`/ELF auto-exec detection, symlinks & whiteouts |
-| `ocibuild/image.py` | OCI Image Layout v1.0 writer (`oci-layout`, `blobs/sha256`, `index.json`), layer stacking onto base images & `docker load` tar exporter |
-| `ocibuild/config.py` | Declarative `container.toml` runner applying `[permissions]`, `[symlinks]`, `remove` whiteouts, `env`, `labels` & `source_date_epoch` |
-| `ocibuild/inspect.py` | Structural & cryptographic verifier checking manifest digests and decompressing layers (`tar`, `gzip`, `zstd`) to check `rootfs.diff_ids` |
-| `ocibuild/registry.py` | Pure-stdlib OCI Distribution v2 `pull`/`push` client (`WWW-Authenticate: Bearer`, multi-arch index resolution, `~/.docker/config.json`) |
-| `ocibuild/__main__.py` | CLI entrypoint (`init`, `build`, `inspect`, `verify`, `pull`, `push`, `export-docker`) |
+| `ocibuild/tarlayer.py` | Deterministic PAX tar + gzip/zstd/raw serializer, BOM/CRLF normalization, `#!`/ELF auto-exec detection, symlinks, default excludes & traversal guards |
+| `ocibuild/image.py` | OCI Image Layout v1.0 writer (`oci-layout`, `blobs/sha256`, `index.json`, multi-arch `commit_index()`), base-image layering & `docker load` exporter |
+| `ocibuild/config.py` | Declarative `container.toml` runner (`--dry-run`, `[permissions]` match warnings, base `PATH` preservation, `exclude` globs) |
+| `ocibuild/inspect.py` | Non-mutating verifier & JSON inspector checking manifest/index/config/layer SHA-256 digests, sizes, tar integrity & `rootfs.diff_ids` |
+| `ocibuild/registry.py` | Pure-stdlib OCI Distribution v2 `pull`/`push` client (`WWW-Authenticate: Bearer`, multi-arch + attestation-skipping selection, `~/.docker/config.json`) |
+| `ocibuild/gui.py` | Windows-10-style Tkinter desktop GUI (`ocibuild gui` / `ocibuild-gui`) |
+| `ocibuild/__main__.py` | CLI entrypoint (`init`, `build`, `inspect`, `verify`, `pull`, `push`, `export-docker`, `gui`) |
 
 ---
 
 ## ⚙️ Core Logic Explained
 
-1. **CRLF-Safe Layer Serialization (`ocibuild.tarlayer`)**: Scans payloads for text extensions or `#!` shebangs, replaces `\r\n` with `\n` cleanly (leaving binary blobs untouched), marks `#!` / `\x7fELF` binaries as `0755`, computes the uncompressed tar SHA-256 (`diff_id`) *before* gzip/zstd compression (`blob_digest`), and normalizes `mtime` with zeroed tar header drift (`gzip.compress(..., mtime=0)`).
-2. **Content-Addressable OCI Layout (`ocibuild.image`)**: Every config JSON, compressed layer blob, and image manifest is written via canonical JSON (`sort_keys=True`, compact separators) under `blobs/sha256/<hex>` with exact media types (`application/vnd.oci.image.manifest.v1+json`, etc.) and referenced by `index.json`.
-3. **Zero-Daemon Registry v2 Protocol (`ocibuild.registry`)**: Normalizes shorthand refs (`alpine:latest` → `registry-1.docker.io/library/alpine:latest`), parses `WWW-Authenticate: Bearer realm="...",service="...",scope="..."` headers cleanly to obtain scoped registry tokens, checks `HEAD /v2/<repo>/blobs/<digest>` to skip redundant uploads, and streams missing layers via monolithic/chunked `POST`/`PUT` before `PUT`ting the manifest.
+1. **BOM/CRLF-Safe & Traversal-Checked Layers (`ocibuild.tarlayer`)**: Strips UTF-8 BOMs before `#!` shebangs, converts `\r\n` to `\n` on text payloads, rejects `..` traversal paths, filters `.git`/`__pycache__`/`*.pyc`/`.DS_Store`/`Thumbs.db`, preserves host symlinks without dereferencing, computes `diff_id` before gzip/zstd compression, and writes reproducible PAX tars (`mtime=source_date_epoch`, `gzip.compress(..., mtime=0)`).
+2. **Read-Only OCI Layout Verification & Multi-Arch Indexes (`ocibuild.image`, `ocibuild.inspect`)**: `verify_oci_layout()` opens layouts read-only (`create=False`), validates `sha256:<hex64>` digests/sizes across manifests, nested `MEDIA_TYPE_INDEX` indexes, configs, and layer tar archives, and `export_docker_archive()` splits registry-port tags like `localhost:5000/demo` accurately.
+3. **Zero-Daemon Registry v2 Protocol (`ocibuild.registry`)**: Normalizes shorthand refs (`alpine:latest` → `registry-1.docker.io/library/alpine:latest`), skips `unknown/unknown` BuildKit attestation entries when selecting platform manifests from multi-arch indexes, verifies SHA-256 digests on pulled manifests/configs/layers, and supports pushing both single manifests and multi-arch indexes.
 
 > [!TIP]
 > Pass `source_date_epoch = 1700000000` in `container.toml` so repeated builds from identical inputs produce the exact same manifest `sha256` digest across Windows, Linux, and macOS.
@@ -81,11 +82,12 @@ pip install git+https://github.com/DeadFromInside-skibidi/ocibuild
 # 1. Scaffold starter container.toml + sample script
 ocibuild init myservice
 
-# 2. Build OCI Layout (and optional docker_tar)
-ocibuild build myservice\container.toml
+# 2. Dry-run plan or build OCI Layout (and optional docker_tar)
+ocibuild build myservice\container.toml --dry-run
+ocibuild build myservice\container.toml --json
 
 # 3. Verify cryptographic digests & diff_ids
-ocibuild verify myservice\oci-out
+ocibuild verify myservice\oci-out --json
 ocibuild inspect myservice\oci-out
 
 # 4. Export docker-loadable .tar or push directly to a Registry v2 host
@@ -101,7 +103,7 @@ ocibuild push myservice\oci-out ghcr.io/yourname/myservice:latest -u yourname -p
 ```text
 ✓ Created myservice\container.toml
 ✓ Built OCI image myapp:latest (sha256:c1c52146fa025a0f…)
-  Layout: myservice\oci-out
+  Layout: myservice\oci-out (1 layer(s))
 ✓ valid OCI layout
 OCI Layout: myservice\oci-out
 Manifest sha256:c1c52146fa025a0f… (linux/amd64) ref=myapp:latest
@@ -116,17 +118,28 @@ Verification: ✓ valid OCI layout
 
 ---
 
+## 🖥️ Desktop GUI
+
+Launch the pure-stdlib Tkinter desktop tool with `ocibuild gui` or `ocibuild-gui`:
+
+- **Build (`container.toml`)**: Initialize or select a `container.toml`, run `--dry-run` plans, or build the full OCI layout + `docker_tar`.
+- **Inspect, Verify & Export**: Inspect manifests/layers/entrypoints, verify all SHA-256 digests and `diff_ids`, or export a `docker load` `.tar` with a custom `repo:tag`.
+- **Registry (Pull / Push)**: Pull remote images (selecting `--os` / `--arch`) or push local OCI layouts to GHCR/Docker Hub/private registries.
+
+---
+
 ## 📖 CLI & `container.toml` Reference
 
 | Command | Options | Purpose |
 |---|---|---|
-| `ocibuild init <dir>` | — | Scaffold starter `<dir>/container.toml` & sample script |
-| `ocibuild build <manifest>` | — | Build OCI Layout v1.0 directory (and optional `docker_tar`) |
-| `ocibuild inspect <layout>` | — | Print manifest digest, platform, entrypoint, cmd, user, and layers |
-| `ocibuild verify <layout>` | — | Recompute all blob SHA-256 digests and decompressed layer `diff_ids` (exits `1` on error) |
-| `ocibuild pull <ref>` | `-o <dir>`, `--arch`, `--os`, `-u`, `-p` | Pull image from OCI Registry v2 without Docker |
-| `ocibuild push <layout> <ref>` | `-u`, `-p` | Push OCI layout blobs + manifest to Registry v2 |
-| `ocibuild export-docker <layout>` | `-o <tar>` *(req)*, `--tag` | Export `docker load -i image.tar` compatible tarball |
+| `ocibuild init <dir>` | `--json` | Scaffold starter `<dir>/container.toml` & sample script |
+| `ocibuild build <manifest>` | `--dry-run`, `--json` | Build OCI Layout v1.0 directory (and optional `docker_tar`) |
+| `ocibuild inspect <layout>` | `--json` | Print manifest digest, platform, entrypoint, cmd, user, and layers |
+| `ocibuild verify <layout>` | `--json` | Recompute all blob SHA-256 digests, tar integrity & `diff_ids` (exits `1` on error) |
+| `ocibuild pull <ref>` | `-o <dir>`, `--arch`, `--os`, `-u`, `-p`, `--json` | Pull image from OCI Registry v2 without Docker |
+| `ocibuild push <layout> <ref>` | `-u`, `-p`, `--json` | Push OCI layout blobs + manifest/index to Registry v2 |
+| `ocibuild export-docker <layout>` | `-o <tar>` *(req)*, `--tag`, `--json` | Export `docker load -i image.tar` compatible tarball |
+| `ocibuild gui` | — | Launch the Windows-10-style Tkinter desktop GUI |
 
 ```toml
 tag               = "myservice:1.0"
@@ -147,8 +160,9 @@ expose     = ["8080/tcp"]
 PORT = "8080"
 
 [[copy]]
-src  = "dist/server"
-dest = "/app/server"
+src     = "dist/server"
+dest    = "/app/server"
+exclude = ["__pycache__", "*.pyc", ".git"]
 
 [permissions]
 "/app/server" = "1000:1000:755"
@@ -162,8 +176,8 @@ dest = "/app/server"
 - name: Build & push daemonless OCI container
   run: |
     pip install git+https://github.com/DeadFromInside-skibidi/ocibuild
-    ocibuild build container.toml
-    ocibuild verify oci-out
+    ocibuild build container.toml --json
+    ocibuild verify oci-out --json
     ocibuild push oci-out ghcr.io/${{ github.repository }}:latest -u ${{ github.actor }} -p ${{ secrets.GITHUB_TOKEN }}
 ```
 

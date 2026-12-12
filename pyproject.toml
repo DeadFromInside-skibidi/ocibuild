@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ocibuild"
-version = "0.1.0"
+version = "0.2.0"
 description = "Daemonless, rootless pure-Python OCI container image builder, verifier, Docker archive exporter, and registry v2 client"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -30,6 +30,7 @@ dependencies = [
 
 [project.scripts]
 ocibuild = "ocibuild.__main__:main"
+ocibuild-gui = "ocibuild.gui:launch_gui"
 
 [tool.setuptools.packages.find]
 include = ["ocibuild*"]
