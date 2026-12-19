@@ -10,7 +10,7 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
-from typing import Any, Callable, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 from . import __version__
 from .__main__ import _STARTER
@@ -45,9 +45,35 @@ class OciBuildApp:
 
         self._queue: queue.Queue[Tuple[str, bool, Any]] = queue.Queue()
         self._busy = False
+        self._after_id: Optional[str] = None
         self.status_var = tk.StringVar(value="Ready.")
         self._build_ui()
-        self.root.after(60, self._poll_queue)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._after_id = self.root.after(60, self._poll_queue)
+
+    def _on_close(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.root.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        self.root.destroy()
+
+    @staticmethod
+    def _make_log(parent: tk.Widget, height: int) -> tk.Text:
+        frame = ttk.Frame(parent)
+        frame.pack(fill=tk.BOTH, expand=True)
+        box = tk.Text(frame, height=height, font=("Consolas", 9), wrap=tk.NONE)
+        ysb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=box.yview)
+        xsb = ttk.Scrollbar(frame, orient=tk.HORIZONTAL, command=box.xview)
+        box.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+        box.grid(row=0, column=0, sticky="nsew")
+        ysb.grid(row=0, column=1, sticky="ns")
+        xsb.grid(row=1, column=0, sticky="ew")
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        return box
 
     def _build_ui(self) -> None:
         nb = ttk.Notebook(self.root)
@@ -78,8 +104,7 @@ class OciBuildApp:
         ttk.Button(btns, text="Dry-Run Plan", command=lambda: self._run_build(True)).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(btns, text="Build OCI Image", command=lambda: self._run_build(False)).pack(side=tk.LEFT)
 
-        self.build_log = scrolledtext.ScrolledText(tab, height=20, font=("Consolas", 9), wrap=tk.NONE)
-        self.build_log.pack(fill=tk.BOTH, expand=True)
+        self.build_log = self._make_log(tab, 20)
 
     def _build_tab_inspect(self, nb: ttk.Notebook) -> None:
         tab = ttk.Frame(nb, padding=10)
@@ -101,8 +126,7 @@ class OciBuildApp:
         ttk.Entry(opts, textvariable=self.tag_var, width=18).pack(side=tk.LEFT, padx=(4, 6))
         ttk.Button(opts, text="Export Docker .tar…", command=self._run_export).pack(side=tk.LEFT)
 
-        self.inspect_log = scrolledtext.ScrolledText(tab, height=20, font=("Consolas", 9), wrap=tk.NONE)
-        self.inspect_log.pack(fill=tk.BOTH, expand=True)
+        self.inspect_log = self._make_log(tab, 20)
 
     def _build_tab_registry(self, nb: ttk.Notebook) -> None:
         tab = ttk.Frame(nb, padding=10)
@@ -141,46 +165,49 @@ class OciBuildApp:
         ttk.Button(btns, text="Pull Image", command=self._run_pull).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(btns, text="Push Layout", command=self._run_push).pack(side=tk.LEFT)
 
-        self.reg_log = scrolledtext.ScrolledText(tab, height=16, font=("Consolas", 9), wrap=tk.NONE)
-        self.reg_log.pack(fill=tk.BOTH, expand=True)
+        self.reg_log = self._make_log(tab, 16)
 
     # ------------------------------------------------------------------
     # Dialogs & Thread Plumbing
     # ------------------------------------------------------------------
     def _pick_manifest(self) -> None:
-        p = filedialog.askopenfilename(title="Select container.toml", filetypes=[("TOML", "*.toml"), ("All", "*.*")])
+        p = filedialog.askopenfilename(parent=self.root, title="Select container.toml", filetypes=[("TOML", "*.toml"), ("All", "*.*")])
         if p:
             self.manifest_var.set(p)
 
     def _init_starter(self) -> None:
-        d = filedialog.askdirectory(title="Select project directory")
+        d = filedialog.askdirectory(parent=self.root, title="Select project directory")
         if not d:
             return
-        os.makedirs(os.path.join(d, "app"), exist_ok=True)
         mp = os.path.join(d, "container.toml")
         if os.path.exists(mp):
-            messagebox.showerror("Already exists", f"{mp} already exists.")
+            messagebox.showerror("Already exists", f"{mp} already exists.", parent=self.root)
             return
-        with open(mp, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(_STARTER)
-        with open(os.path.join(d, "app", "run.sh"), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("#!/bin/sh\necho 'Hello from ocibuild!'\n")
+        try:
+            os.makedirs(os.path.join(d, "app"), exist_ok=True)
+            with open(mp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(_STARTER)
+            with open(os.path.join(d, "app", "run.sh"), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("#!/bin/sh\necho 'Hello from ocibuild!'\n")
+        except OSError as exc:
+            messagebox.showerror("Init Failed", str(exc), parent=self.root)
+            return
         self.manifest_var.set(mp)
         self.status_var.set(f"Created {mp}")
 
     def _pick_layout(self) -> None:
-        d = filedialog.askdirectory(title="Select OCI Layout directory")
+        d = filedialog.askdirectory(parent=self.root, title="Select OCI Layout directory")
         if d:
             self.layout_var.set(d)
 
     def _pick_reg_dir(self) -> None:
-        d = filedialog.askdirectory(title="Select OCI Layout directory")
+        d = filedialog.askdirectory(parent=self.root, title="Select OCI Layout directory")
         if d:
             self.reg_dir_var.set(d)
 
     def _start_worker(self, tag: str, fn: Callable[[], str]) -> None:
         if self._busy:
-            messagebox.showinfo("Busy", "An operation is already running.")
+            messagebox.showinfo("Busy", "An operation is already running.", parent=self.root)
             return
         self._busy = True
         self.status_var.set("Working…")
@@ -209,7 +236,7 @@ class OciBuildApp:
                 self.status_var.set("Done." if ok else f"Error: {payload}")
         except queue.Empty:
             pass
-        self.root.after(60, self._poll_queue)
+        self._after_id = self.root.after(60, self._poll_queue)
 
     def _run_build(self, dry_run: bool) -> None:
         mp = self.manifest_var.get().strip()
